@@ -21,7 +21,6 @@ import java.util.List;
 
 import io.flutter.Log;
 
-
 /**
  * AccessibilityService object for ussd dialogs on Android mobile Telcoms
  *
@@ -42,46 +41,181 @@ public class USSDServiceKT extends AccessibilityService {
     public void onAccessibilityEvent(AccessibilityEvent event) {
         USSDServiceKT.event = event;
         USSDController ussd = USSDController.INSTANCE;
-//        Timber.d(String.format(
-//                "onAccessibilityEvent: [type] %s [class] %s [package] %s [time] %s [text] %s",
-//                event.getEventType(), event.getClassName(), event.getPackageName(),
-//                event.getEventTime(), event.getText()));
+
         if (!ussd.isRunning()) {
             return;
         }
+
         String response = null;
         if(!event.getText().isEmpty()) {
             List<CharSequence> res = event.getText();
             res.remove("SEND");
             res.remove("CANCEL");
-            response = String.join("\n", res );
+            res.remove("OK");  // ✅ AJOUT: Supprimer aussi "OK"
+            response = String.join("\n", res);
         }
-        if (LoginView(event) && notInputText(event)) {
-            // first view or logView, do nothing, pass / FIRST MESSAGE
+
+        // ✅ CORRECTION PRINCIPALE: Nouvelle logique pour gérer les différents types de fenêtres
+        if (isErrorView(event)) {
+            // Fenêtre d'erreur - terminer la session
+            clickOnButton(event, 0);
+            USSDController.callbackInvoke.over(response != null ? response : "Erreur détectée");
+
+        } else if (isInitialLoadingView(event) && notInputText(event)) {
+            // Vue de chargement initial - continuer
             clickOnButton(event, 0);
             ussd.stopRunning();
             USSDController.callbackInvoke.over(response != null ? response : "");
-        } else if (problemView(event) || LoginView(event)) {
-            // deal down
-            clickOnButton(event, 1);
-            USSDController.callbackInvoke.over(response != null ? response : "");
+
         } else if (isUSSDWidget(event)) {
-//            Timber.d("catch a USSD widget/Window");
+
             if (notInputText(event)) {
-                // not more input panels / LAST MESSAGE
-                // sent 'OK' button
-//                Timber.d("No inputText found & closing USSD process");
-                clickOnButton(event, 0);
-                ussd.stopRunning();
-                USSDController.callbackInvoke.over(response != null ? response : "");
+                // ✅ NOUVELLE LOGIQUE: Distinguer fenêtre finale de confirmation vs fin de session
+                if (isFinalConfirmationWindow(response)) {
+                    // Fenêtre finale avec confirmation de transaction - renvoyer la réponse
+                    if (ussd.getSendType() == true) {
+                        ussd.getCallbackMessage().invoke(event);
+                    } else {
+                        USSDController.callbackInvoke.responseInvoke(event);
+                    }
+                    // Cliquer sur OK pour fermer
+                    clickOnButton(event, 0);
+
+                } else {
+                    // Vraie fin de session - terminer
+                    clickOnButton(event, 0);
+                    ussd.stopRunning();
+                    USSDController.callbackInvoke.over(response != null ? response : "");
+                }
+
             } else {
-                // sent option 1
-                if (ussd.getSendType() == true)
+                // Fenêtre avec champ de saisie - traitement normal
+                if (ussd.getSendType() == true) {
                     ussd.getCallbackMessage().invoke(event);
-                else USSDController.callbackInvoke.responseInvoke(event);
+                } else {
+                    USSDController.callbackInvoke.responseInvoke(event);
+                }
+            }
+        }
+    }
+
+    /**
+     * ✅ NOUVELLE MÉTHODE: Détecter si c'est une fenêtre finale de confirmation
+     * Basé sur le contenu du message
+     */
+    private boolean isFinalConfirmationWindow(String response) {
+        if (response == null || response.isEmpty()) {
+            return false;
+        }
+
+        String lowerResponse = response.toLowerCase();
+
+        // Mots-clés indiquant une confirmation finale de transaction
+        String[] finalConfirmationKeywords = {
+                "transaction",
+                "depot",
+                "transfert",
+                "retrait",
+                "reussie",
+                "effectue",
+                "confirme",
+                "successful",
+                "completed",
+                "sent",
+                "received",
+                "balance",
+                "solde",
+                // MTN spécifique
+                "mobile money",
+                "mm",
+                // Orange spécifique
+                "orange money",
+                "om",
+                // Moov spécifique
+                "moov money"
+        };
+
+        // Vérifier si le message contient des mots-clés de confirmation
+        for (String keyword : finalConfirmationKeywords) {
+            if (lowerResponse.contains(keyword)) {
+                return true;
             }
         }
 
+        // Si le message contient des chiffres (montant, numéro) + certains mots
+        boolean hasNumbers = response.matches(".*\\d+.*");
+        boolean hasConfirmationWords = lowerResponse.contains("confirm") ||
+                lowerResponse.contains("fcfa") ||
+                lowerResponse.contains("xof") ||
+                lowerResponse.contains("pour");
+
+        return hasNumbers && hasConfirmationWords;
+    }
+
+    /**
+     * ✅ NOUVELLE MÉTHODE: Détecter les vues d'erreur plus précisément
+     */
+    private boolean isErrorView(AccessibilityEvent event) {
+        if (!isUSSDWidget(event) || event.getText().isEmpty()) {
+            return false;
+        }
+
+        String response = event.getText().get(0).toString().toLowerCase();
+
+        // Mots-clés d'erreur plus spécifiques
+        String[] errorKeywords = {
+                "problem",
+                "problema",
+                "error",
+                "erreur",
+                "échec",
+                "failed",
+                "invalid",
+                "incorrect",
+                "insufficient",
+                "insuffisant",
+                "expired",
+                "expire",
+                "unavailable",
+                "indisponible"
+        };
+
+        for (String keyword : errorKeywords) {
+            if (response.contains(keyword)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /**
+     * ✅ NOUVELLE MÉTHODE: Détecter les vues de chargement initial
+     */
+    private boolean isInitialLoadingView(AccessibilityEvent event) {
+        if (!isUSSDWidget(event) || event.getText().isEmpty()) {
+            return false;
+        }
+
+        String response = event.getText().get(0).toString().toLowerCase();
+
+        // Mots-clés de chargement/attente
+        String[] loadingKeywords = {
+                "espere",
+                "waiting",
+                "loading",
+                "esperando",
+                "chargement",
+                "patientez"
+        };
+
+        for (String keyword : loadingKeywords) {
+            if (response.contains(keyword)) {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /**
@@ -93,6 +227,7 @@ public class USSDServiceKT extends AccessibilityService {
         setTextIntoField(event, text);
         clickOnButton(event, 1);
     }
+
     public static void send2(String text, AccessibilityEvent ev) {
         setTextIntoField(ev, text);
         clickOnButton(ev, 1);
@@ -104,6 +239,7 @@ public class USSDServiceKT extends AccessibilityService {
     public static void cancel() {
         clickOnButton(event, 0);
     }
+
     public static void cancel2(AccessibilityEvent ev) {
         clickOnButton(ev, 0);
     }
@@ -122,7 +258,7 @@ public class USSDServiceKT extends AccessibilityService {
         for (AccessibilityNodeInfo leaf : getLeaves(event)) {
             if (leaf.getClassName().equals("android.widget.EditText")
                     && !leaf.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) {
-                ClipboardManager clipboardManager = ((ClipboardManager)  USSDController
+                ClipboardManager clipboardManager = ((ClipboardManager) USSDController
                         .INSTANCE.getContext().getSystemService(Context.CLIPBOARD_SERVICE));
                 if (clipboardManager != null) {
                     clipboardManager.setPrimaryClip(ClipData.newPlainText("text", data));
@@ -159,45 +295,44 @@ public class USSDServiceKT extends AccessibilityService {
     }
 
     /**
-     * The View has a login message into USSD Widget
-     *
-     * @param event AccessibilityEvent
-     * @return boolean USSD Widget has login message
+     * ✅ MÉTHODE DÉPRÉCIÉE - Remplacée par isInitialLoadingView()
+     * Gardée pour compatibilité
      */
     private boolean LoginView(AccessibilityEvent event) {
-        return isUSSDWidget(event)
-                && USSDController.INSTANCE.getMap().get(USSDController.KEY_LOGIN)
-                .contains(event.getText().get(0).toString());
+        return isInitialLoadingView(event);
     }
 
     /**
-     * The View has a problem message into USSD Widget
-     *
-     * @param event AccessibilityEvent
-     * @return boolean USSD Widget has problem message
+     * ✅ MÉTHODE DÉPRÉCIÉE - Remplacée par isErrorView()
+     * Gardée pour compatibilité
      */
     protected boolean problemView(AccessibilityEvent event) {
-        return isUSSDWidget(event)
-                && USSDController.INSTANCE.getMap().get(USSDController.KEY_ERROR)
-                .contains(event.getText().get(0).toString());
+        return isErrorView(event);
     }
 
     /**
-     * click a button using the index
+     * ✅ AMÉLIORATION: click a button using the index with better error handling
      *
      * @param event AccessibilityEvent
      * @param index button's index
      */
     protected static void clickOnButton(AccessibilityEvent event, int index) {
-        int count = -1;
-        for (AccessibilityNodeInfo leaf : getLeaves(event)) {
-            count++;
-            if (count == index) {
-                leaf.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-            }
-            if (leaf.getClassName().toString().toLowerCase().contains("button")) {
+        List<AccessibilityNodeInfo> clickableNodes = new ArrayList<>();
 
+        // Collecter tous les éléments cliquables
+        for (AccessibilityNodeInfo leaf : getLeaves(event)) {
+            if (leaf.isClickable() ||
+                    leaf.getClassName().toString().toLowerCase().contains("button")) {
+                clickableNodes.add(leaf);
             }
+        }
+
+        // Cliquer sur l'élément à l'index spécifié
+        if (index >= 0 && index < clickableNodes.size()) {
+            clickableNodes.get(index).performAction(AccessibilityNodeInfo.ACTION_CLICK);
+        } else if (!clickableNodes.isEmpty()) {
+            // Fallback: cliquer sur le premier élément cliquable
+            clickableNodes.get(0).performAction(AccessibilityNodeInfo.ACTION_CLICK);
         }
     }
 
@@ -224,7 +359,7 @@ public class USSDServiceKT extends AccessibilityService {
      */
     @Override
     public void onInterrupt() {
-//        Timber.d( "onInterrupt");
+        // Log when service is interrupted
     }
 
     /**
@@ -233,6 +368,5 @@ public class USSDServiceKT extends AccessibilityService {
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
-//        Timber.d("onServiceConnected");
     }
 }
